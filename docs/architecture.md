@@ -1,0 +1,67 @@
+# Gastely Web Architecture
+
+## Implemented foundation
+
+The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration and HTTP infrastructure only. The root component remains a routing shell; no business screens, authentication flow, card functionality, guards, or interceptors are implemented.
+
+```
+src/app/
+├── core/
+│   └── config/
+│       └── api.config.ts
+├── app.config.ts
+└── app.routes.ts
+```
+
+## Planned feature-based architecture
+
+As the application grows, code is organized by responsibility:
+
+- `core/`: application-wide infrastructure such as configuration, HTTP cross-cutting concerns, authentication infrastructure, guards, and interceptors.
+- `shared/`: reusable, domain-independent UI components, directives, pipes, and utilities.
+- `layout/`: application shells and navigation composition.
+- `features/`: lazy-loaded business domains, each owning its components, services, models, and local state.
+
+`features/` can depend on `core/` and `shared/`; `layout/` can compose features through routing; `shared/` must not depend on a business feature; and `core/` must not depend on features. No empty directories are committed for planned layers.
+
+## HTTP configuration
+
+`provideHttpClient()` is registered in `app.config.ts` alongside the existing browser error listener and router providers. This is the standalone Angular 21 HTTP API; `HttpClientModule` is not used.
+
+`core/config/api.config.ts` exports the typed `apiConfiguration` constant. It is the single browser-facing source for service prefixes:
+
+| Service      | Frontend base URL   | Development target      |
+| ------------ | ------------------- | ----------------------- |
+| Auth Service | `/api/auth-service` | `http://localhost:8080` |
+| Card Service | `/api/card-service` | `http://localhost:8081` |
+
+The prefixes are intentionally relative. Future domain services should import this configuration and append only backend paths confirmed by the relevant OpenAPI contract. There is no generic HTTP wrapper, authentication interceptor, token storage, or retry logic at this stage.
+
+## Development proxy
+
+`proxy.conf.json` is automatically used by `ng serve` through the `serve.options.proxyConfig` setting. Angular CLI 21's Vite-based development server supports the JSON `pathRewrite` form.
+
+| Browser request                        | Forwarded request                          |
+| -------------------------------------- | ------------------------------------------ |
+| `/api/auth-service/api/{backend-path}` | `http://localhost:8080/api/{backend-path}` |
+| `/api/card-service/api/{backend-path}` | `http://localhost:8081/api/{backend-path}` |
+
+Only the service-routing prefix is removed. This preserves a backend path that itself begins with `/api`. The proxy is development tooling, not a production routing or security boundary. Production deployments must route these relative prefixes through an API gateway, reverse proxy, or equivalent platform configuration.
+
+An explicit rule for `/api/auth-service/.well-known/jwks.json` precedes the general Auth Service rule and forwards the request to `http://localhost:8080/.well-known/jwks.json`. This rule was added after the proxied JWKS request returned HTTP 404 while the direct backend request returned HTTP 200.
+
+### Manual validation results
+
+The following results were reported from manual local tests:
+
+- `GET /api/auth-service/actuator/health/liveness` returned HTTP 200 with status `UP`.
+- `GET /api/auth-service/v3/api-docs` returned the OpenAPI contract.
+- After the explicit JWKS rule was added, `GET /api/auth-service/.well-known/jwks.json` returned HTTP 200 through the proxy with an RSA public key using RS256.
+
+These checks validate the tested Auth Service routes through the development proxy; they do not validate authentication. The Card Service was not running, and its proxy integration validation was intentionally deferred to the integrated infrastructure stage.
+
+## Decisions and limitations
+
+- A typed constant is sufficient for the currently fixed service prefixes. Environment files, injection tokens, and runtime configuration are deferred until there is a concrete deployment-specific requirement.
+- URLs and feature-specific HTTP calls are not created until their backend contract is available.
+- Unit tests do not exercise the proxy targets or require backend services. The manual checks above cover only the listed routes.
