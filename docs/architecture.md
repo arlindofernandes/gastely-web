@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 
-The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration and HTTP infrastructure only. The root component remains a routing shell; no business screens, authentication flow, card functionality, guards, or interceptors are implemented.
+The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure and an authentication API transport layer. The root component remains a routing shell; no business screens, authentication flow, card functionality, guards, or interceptors are implemented.
 
 ```
 src/app/
@@ -36,6 +36,12 @@ As the application grows, code is organized by responsibility:
 | Card Service | `/api/card-service` | `http://localhost:8081` |
 
 The prefixes are intentionally relative. Future domain services should import this configuration and append only backend paths confirmed by the relevant OpenAPI contract. There is no generic HTTP wrapper, authentication interceptor, token storage, or retry logic at this stage.
+
+## Authentication API transport
+
+`AuthApiService` provides typed HTTP operations for login, refresh and logout. Logout explicitly sends the supplied access token as a Bearer credential; login and refresh do not add authorization headers. The service does not manage sessions, persist tokens, retry requests or handle errors on behalf of callers. Refresh token rotation is performed by the backend.
+
+The supplied OpenAPI contract does not declare the properties of `AuthResponse` required, does not document the unit of `expiresIn`, and does not document authentication error response schemas. The transport model preserves the optional response properties and makes no assumption about the expiry unit. Angular HTTP testing utilities verify requests and responses using mocks; these tests are not real backend integration tests.
 
 ## Development proxy
 
