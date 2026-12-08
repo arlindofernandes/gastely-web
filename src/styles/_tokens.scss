@@ -1,0 +1,70 @@
+/** Gastely Design System tokens. */
+:root {
+  /* Brand tokens: do not use directly for component state. */
+  --gds-brand-primary-dark: #0b1f44;
+  --gds-brand-primary-blue: #0d6efd;
+  --gds-brand-accent-green: #22c55e;
+  --gds-brand-soft-green: #dcfce7;
+
+  /* Material-owned roles are referenced instead of duplicated. */
+  --gds-color-background: var(--mat-sys-surface);
+  --gds-color-surface: var(--mat-sys-surface-container-lowest);
+  --gds-color-text-primary: var(--mat-sys-on-surface);
+  --gds-color-text-secondary: var(--mat-sys-on-surface-variant);
+  --gds-color-border: var(--mat-sys-outline-variant);
+  --gds-color-interactive: var(--mat-sys-primary);
+  --gds-color-on-interactive: #ffffff;
+  --gds-color-interactive-hover: #005bd3;
+  --gds-color-interactive-active: #0047ad;
+  --gds-color-focus: var(--gds-brand-primary-blue);
+  --gds-color-success: #166534;
+  --gds-color-success-container: var(--gds-brand-soft-green);
+  --gds-color-on-success-container: #14532d;
+  --gds-color-error: var(--mat-sys-error);
+  --gds-color-error-container: var(--mat-sys-error-container);
+  --gds-color-alert: #9a3412;
+  --gds-color-alert-container: #ffedd5;
+
+  --gds-space-0: 0;
+  --gds-space-1: 0.25rem;
+  --gds-space-2: 0.5rem;
+  --gds-space-3: 0.75rem;
+  --gds-space-4: 1rem;
+  --gds-space-5: 1.25rem;
+  --gds-space-6: 1.5rem;
+  --gds-space-8: 2rem;
+  --gds-space-10: 2.5rem;
+  --gds-space-12: 3rem;
+  --gds-space-16: 4rem;
+  --gds-space-20: 5rem;
+  --gds-space-24: 6rem;
+
+  --gds-font-family:
+    'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --gds-font-size-xs: 0.75rem;
+  --gds-font-size-sm: 0.875rem;
+  --gds-font-size-md: 1rem;
+  --gds-font-size-lg: 1.125rem;
+  --gds-font-size-xl: 1.25rem;
+  --gds-font-size-2xl: 1.5rem;
+  --gds-font-size-3xl: 1.875rem;
+  --gds-font-size-4xl: 2.25rem;
+  --gds-line-height-tight: 1.2;
+  --gds-line-height-normal: 1.5;
+  --gds-line-height-relaxed: 1.625;
+
+  --gds-radius-sm: 0.25rem;
+  --gds-radius-md: 0.5rem;
+  --gds-radius-lg: 0.75rem;
+  --gds-radius-xl: 1rem;
+  --gds-radius-full: 9999px;
+  --gds-shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06);
+  --gds-shadow-md: 0 4px 6px -1px rgb(15 23 42 / 0.1), 0 2px 4px -2px rgb(15 23 42 / 0.1);
+  --gds-shadow-lg: 0 12px 20px -8px rgb(15 23 42 / 0.16), 0 4px 8px -4px rgb(15 23 42 / 0.1);
+
+  /* Documentation values: custom properties cannot be media-query conditions. */
+  --gds-breakpoint-sm: 36rem;
+  --gds-breakpoint-md: 48rem;
+  --gds-breakpoint-lg: 64rem;
+  --gds-breakpoint-xl: 80rem;
+}
