@@ -41,7 +41,11 @@ The prefixes are intentionally relative. Future domain services should import th
 
 `AuthApiService` provides typed HTTP operations for login, refresh and logout. Logout explicitly sends the supplied access token as a Bearer credential; login and refresh do not add authorization headers. The service does not manage sessions, persist tokens, retry requests or handle errors on behalf of callers. Refresh token rotation is performed by the backend.
 
-The supplied OpenAPI contract does not declare the properties of `AuthResponse` required, does not document the unit of `expiresIn`, and does not document authentication error response schemas. The transport model preserves the optional response properties and makes no assumption about the expiry unit. Angular HTTP testing utilities verify requests and responses using mocks; these tests are not real backend integration tests.
+The updated Auth Service OpenAPI contract declares all four `AuthResponse` properties required: `accessToken`, `refreshToken`, `tokenType` (`Bearer`), and `expiresIn` (the configured access token lifetime in seconds). Login and refresh return HTTP 200; logout returns HTTP 204 without a body. Refresh tokens are sent in the request body, and the backend rotates them.
+
+Documented errors use `application/problem+json`, including a stable `code` and optional `fieldErrors`. The transport propagates the original HTTP error, including status, body and headers such as `Retry-After`, `X-Request-Id`, and, when supplied, `WWW-Authenticate`. It does not interpret these values. Session management and runtime validation of the received JSON belong to a future layer; TypeScript types alone do not validate network responses.
+
+Angular HTTP testing utilities verify requests, responses and error propagation using mocks; these are not real backend integration tests. The updated OpenAPI file was compared with the local Auth Service source; the running service was not reachable during this verification.
 
 ## Development proxy
 

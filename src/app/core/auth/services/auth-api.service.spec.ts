@@ -1,4 +1,4 @@
-import { provideHttpClient, HttpErrorResponse } from '@angular/common/http';
+import { provideHttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -41,7 +41,7 @@ describe('AuthApiService', () => {
     expect(request.request.method).toBe('POST');
     expect(request.request.body).toEqual(loginRequest);
     expect(request.request.headers.has('Authorization')).toBe(false);
-    request.flush(response);
+    request.flush(response, { status: 200, statusText: 'OK' });
     expect(result).toEqual(response);
   });
 
@@ -52,7 +52,7 @@ describe('AuthApiService', () => {
     expect(request.request.method).toBe('POST');
     expect(request.request.body).toEqual(refreshRequest);
     expect(request.request.headers.has('Authorization')).toBe(false);
-    request.flush(response);
+    request.flush(response, { status: 200, statusText: 'OK' });
     expect(result).toEqual(response);
   });
 
@@ -65,7 +65,7 @@ describe('AuthApiService', () => {
     expect(request.request.method).toBe('POST');
     expect(request.request.body).toEqual(refreshRequest);
     expect(request.request.headers.get('Authorization')).toBe('Bearer test-access-token');
-    request.flush(null, { status: 200, statusText: 'OK' });
+    request.flush(null, { status: 204, statusText: 'No Content' });
     expect(completed).toBe(true);
   });
 
@@ -98,4 +98,49 @@ describe('AuthApiService', () => {
       .flush(null, { status: 401, statusText: 'Unauthorized' });
     expect(error?.status).toBe(401);
   });
+
+  it.each([
+    { status: 400, code: 'validation-error', headers: {}, fieldErrors: { email: 'Invalid email' } },
+    { status: 401, code: 'invalid-token', headers: { 'WWW-Authenticate': 'Bearer' } },
+    { status: 401, code: 'invalid-credentials', headers: {} },
+    { status: 429, code: 'rate-limit-exceeded', headers: { 'Retry-After': '60' } },
+    { status: 503, code: 'authentication-service-unavailable', headers: {} },
+  ])(
+    'preserves HTTP $status Problem Details and headers for $code',
+    ({ status, code, headers, fieldErrors }) => {
+      let error: HttpErrorResponse | undefined;
+      service
+        .login(loginRequest)
+        .subscribe({ error: (value: HttpErrorResponse) => (error = value) });
+      const body = {
+        type: `/problems/${code}`,
+        title: 'Synthetic error',
+        status,
+        detail: 'Synthetic detail',
+        instance: '/auth/login',
+        code,
+        ...(fieldErrors ? { fieldErrors } : {}),
+      };
+      let responseHeaders = new HttpHeaders({
+        'Content-Type': 'application/problem+json',
+        'X-Request-Id': 'synthetic-request-id',
+      });
+      for (const [name, value] of Object.entries(headers)) {
+        if (value !== undefined) responseHeaders = responseHeaders.set(name, value);
+      }
+      http.expectOne(`${baseUrl}/auth/login`).flush(body, {
+        status,
+        statusText: 'Error',
+        headers: responseHeaders,
+      });
+
+      expect(error).toBeInstanceOf(HttpErrorResponse);
+      expect(error?.status).toBe(status);
+      expect(error?.error).toEqual(body);
+      expect(error?.headers.get('Content-Type')).toBe('application/problem+json');
+      expect(error?.headers.get('X-Request-Id')).toBe('synthetic-request-id');
+      expect(error?.headers.get('WWW-Authenticate')).toBe(headers['WWW-Authenticate'] ?? null);
+      expect(error?.headers.get('Retry-After')).toBe(headers['Retry-After'] ?? null);
+    },
+  );
 });

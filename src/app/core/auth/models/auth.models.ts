@@ -9,8 +9,9 @@ export interface RefreshRequest {
 }
 
 export interface AuthResponse {
-  readonly accessToken?: string;
-  readonly refreshToken?: string;
-  readonly tokenType?: string;
-  readonly expiresIn?: number;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly tokenType: 'Bearer';
+  /** Configured access token lifetime in seconds. */
+  readonly expiresIn: number;
 }
