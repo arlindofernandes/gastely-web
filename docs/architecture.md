@@ -43,13 +43,23 @@ The prefixes are intentionally relative. Future domain services should import th
 
 The updated Auth Service OpenAPI contract declares all four `AuthResponse` properties required: `accessToken`, `refreshToken`, `tokenType` (`Bearer`), and `expiresIn` (the configured access token lifetime in seconds). Login and refresh return HTTP 200; logout returns HTTP 204 without a body. Refresh tokens are sent in the request body, and the backend rotates them.
 
-Documented errors use `application/problem+json`, including a stable `code` and optional `fieldErrors`. The transport propagates the original HTTP error, including status, body and headers such as `Retry-After`, `X-Request-Id`, and, when supplied, `WWW-Authenticate`. It does not interpret these values. Session management and runtime validation of the received JSON belong to a future layer; TypeScript types alone do not validate network responses.
+Documented errors use `application/problem+json`, including a stable `code` and optional `fieldErrors`. The transport propagates the original HTTP error, including status, body and headers such as `Retry-After`, `X-Request-Id`, and, when supplied, `WWW-Authenticate`. It does not interpret these values. TypeScript types alone do not validate network responses.
 
 Angular HTTP testing utilities verify requests, responses and error propagation using mocks; these are not real backend integration tests. The updated OpenAPI file was compared with the local Auth Service source; the running service was not reachable during this verification.
 
+## Session management
+
+`SessionStore` keeps a single immutable session in a private Angular signal, entirely in memory. It atomically replaces the access and refresh token pair and the estimated access token expiration, exposes local session presence and the access token through computed signals, and makes the refresh token available only through an infrastructure-oriented method. Clearing the store discards the entire local session. Reloading the page loses the session; in-memory storage does not protect tokens from malicious scripts running in the application origin.
+
+Before a session is established or replaced, a pure function validates the unknown response, checks safe integer arithmetic and builds a frozen internal model. Invalid input leaves the previous state unchanged. In the future, authentication orchestration must decide whether to discard that state after an invalid refresh response, since the backend may already have rotated the refresh token.
+
+Expiration is estimated as the request start time in Unix milliseconds plus `expiresIn` seconds, reducing overestimation from network latency. Zero is accepted and makes the access token immediately unusable by the explicit time query. This is an estimate, not the JWT `exp` claim or a guarantee of server-side validity; clock changes and network timing can affect it. Session presence does not imply that the access token is usable or that the refresh token is valid. No timers or automatic refresh are implemented.
+
+The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. Future authentication orchestration is responsible for capturing request start time, coordinating refresh, preventing stale asynchronous responses from restoring cleared or replaced sessions, and deciding how to handle invalid responses and expired tokens.
+
 ## Runtime configuration
 
-The public `config.json` contains only `tenantSlug`, initially `gastely`. It is loaded once during application initialization by `RuntimeConfigService`, using a relative URL resolved against the document base URL. The Angular initializer waits for loading and validation before bootstrap completes. A five-second timeout, HTTP/network failures, invalid JSON or an invalid shape reject initialization without a fallback; the bootstrap error handler displays a generic accessible message in Brazilian Portuguese.
+The public `config.json` contains only `tenantSlug`, initially `gastely`. It is loaded once during application initialization by `RuntimeConfigService`, using a relative URL resolved against the document base URL. The Angular initializer waits for loading and validation before bootstrap completes. A five-second timeout, HTTP/network failures, invalid JSON or an invalid shape reject initialization without a fallback; the bootstrap error handler displays a generic accessible message.
 
 The service uses `HttpBackend` directly so future authentication interceptors cannot block configuration loading. It requests cache revalidation using `Cache-Control: no-cache`; deployment infrastructure must enforce an appropriate response cache policy, including for proxies and service workers. Configuration changes apply after a new application initialization and do not require rebuilding the bundle.
 
