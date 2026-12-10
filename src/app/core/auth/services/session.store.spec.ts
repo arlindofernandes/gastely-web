@@ -72,6 +72,100 @@ describe('SessionStore', () => {
     expect(store.isAccessTokenUsable(startedAt + 59_999)).toBe(true);
   });
 
+  it('creates a distinct revision for each successful establishment and clear, including repeated clears', () => {
+    const initial = store.getRevision();
+    expect(store.isCurrentRevision(initial)).toBe(true);
+    store.establish(response, startedAt);
+    const first = store.getRevision();
+    expect(first).not.toBe(initial);
+    expect(store.isCurrentRevision(initial)).toBe(false);
+    store.establish(response, startedAt);
+    const second = store.getRevision();
+    expect(second).not.toBe(first);
+    store.clear();
+    const cleared = store.getRevision();
+    expect(cleared).not.toBe(second);
+    store.clear();
+    expect(store.getRevision()).not.toBe(cleared);
+    expect(store.hasSession()).toBe(false);
+    expect(store.accessToken()).toBeNull();
+  });
+
+  it('does not change tokens or revision when unconditional or conditional validation fails', () => {
+    store.establish(response, startedAt);
+    const revision = store.getRevision();
+    expect(() => store.establish(null, startedAt)).toThrow('Invalid authentication response');
+    expect(() => store.establishIfCurrent(revision, null, startedAt)).toThrow(
+      'Invalid authentication response',
+    );
+    expect(store.isCurrentRevision(revision)).toBe(true);
+    expect(store.hasSession()).toBe(true);
+    expect(store.accessToken()).toBe(response.accessToken);
+    expect(store.getRefreshToken()).toBe(response.refreshToken);
+  });
+
+  it('conditionally establishes from an empty revision and clears only with the current revision', () => {
+    const empty = store.getRevision();
+    expect(store.establishIfCurrent(empty, response, startedAt)).toBe(true);
+    const established = store.getRevision();
+    expect(established).not.toBe(empty);
+    expect(store.hasSession()).toBe(true);
+    expect(store.accessToken()).toBe(response.accessToken);
+    expect(store.clearIfCurrent(empty)).toBe(false);
+    expect(store.getRevision()).toBe(established);
+    expect(store.getRefreshToken()).toBe(response.refreshToken);
+    expect(store.clearIfCurrent(established)).toBe(true);
+    expect(store.isCurrentRevision(established)).toBe(false);
+    expect(store.hasSession()).toBe(false);
+    expect(store.accessToken()).toBeNull();
+    expect(store.getRefreshToken()).toBeNull();
+  });
+
+  it('ignores an old response after logout without inspecting it', () => {
+    store.establish(response, startedAt);
+    const revision = store.getRevision();
+    store.clear();
+    const cleared = store.getRevision();
+    const staleResponse = {
+      get accessToken(): never {
+        throw new Error('Response was inspected');
+      },
+    };
+    expect(store.establishIfCurrent(revision, staleResponse, startedAt)).toBe(false);
+    expect(store.getRevision()).toBe(cleared);
+    expect(store.hasSession()).toBe(false);
+  });
+
+  it('ignores old responses and failures after session replacement', () => {
+    store.establish(response, startedAt);
+    const old = store.getRevision();
+    store.establish(
+      { ...response, accessToken: 'new-access', refreshToken: 'new-refresh' },
+      startedAt,
+    );
+    const current = store.getRevision();
+    expect(store.establishIfCurrent(old, null, startedAt)).toBe(false);
+    expect(store.clearIfCurrent(old)).toBe(false);
+    expect(store.getRevision()).toBe(current);
+    expect(store.hasSession()).toBe(true);
+    expect(store.accessToken()).toBe('new-access');
+    expect(store.getRefreshToken()).toBe('new-refresh');
+  });
+
+  it('does not overwrite state changed while a conditional response is validated', () => {
+    const revision = store.getRevision();
+    const reentrantResponse = {
+      ...response,
+      get accessToken(): string {
+        store.clear();
+        return 'old-access';
+      },
+    };
+    expect(store.establishIfCurrent(revision, reentrantResponse, startedAt)).toBe(false);
+    expect(store.hasSession()).toBe(false);
+    expect(store.isCurrentRevision(revision)).toBe(false);
+  });
+
   it.each([NaN, Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])(
     'does not report a token usable at invalid time %s',
     (now) => {

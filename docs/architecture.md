@@ -57,6 +57,8 @@ Expiration is estimated as the request start time in Unix milliseconds plus `exp
 
 The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. Future authentication orchestration is responsible for capturing request start time, coordinating refresh, preventing stale asynchronous responses from restoring cleared or replaced sessions, and deciding how to handle invalid responses and expired tokens.
 
+The session and an opaque revision identity are held together in the same private signal. Each successful establishment and every clear, including repeated clears of an empty store, creates a new identity. Authentication infrastructure can capture the current revision and conditionally establish or clear the session; stale revisions are rejected without validating the response or changing state. Validation failure against the current revision preserves both the session and revision. Future authentication orchestration must use these operations to coordinate asynchronous work; HTTP concurrency control and single-flight refresh are not implemented by the store.
+
 ## Runtime configuration
 
 The public `config.json` contains only `tenantSlug`, initially `gastely`. It is loaded once during application initialization by `RuntimeConfigService`, using a relative URL resolved against the document base URL. The Angular initializer waits for loading and validation before bootstrap completes. A five-second timeout, HTTP/network failures, invalid JSON or an invalid shape reject initialization without a fallback; the bootstrap error handler displays a generic accessible message.
