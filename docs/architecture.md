@@ -47,6 +47,16 @@ Documented errors use `application/problem+json`, including a stable `code` and 
 
 Angular HTTP testing utilities verify requests, responses and error propagation using mocks; these are not real backend integration tests. The updated OpenAPI file was compared with the local Auth Service source; the running service was not reachable during this verification.
 
+## Runtime configuration
+
+The public `config.json` contains only `tenantSlug`, initially `gastely`. It is loaded once during application initialization by `RuntimeConfigService`, using a relative URL resolved against the document base URL. The Angular initializer waits for loading and validation before bootstrap completes. A five-second timeout, HTTP/network failures, invalid JSON or an invalid shape reject initialization without a fallback; the bootstrap error handler displays a generic accessible message in Brazilian Portuguese.
+
+The service uses `HttpBackend` directly so future authentication interceptors cannot block configuration loading. It requests cache revalidation using `Cache-Control: no-cache`; deployment infrastructure must enforce an appropriate response cache policy, including for proxies and service workers. Configuration changes apply after a new application initialization and do not require rebuilding the bundle.
+
+Validation requires a non-blank string, preserves its exact whitespace, ignores unknown properties, and exposes a frozen object. Configuration is public and must never contain secrets or tokens. The tenant slug selects the configured tenant for future login orchestration; it is not proof of authorization. Static API prefixes remain separately defined in `api.config.ts`.
+
+The current public file is copied into the production artifact. A future Docker Compose deployment may mount or generate a valid `config.json` per environment while reusing the same frontend image; that deployment mechanism is not implemented here.
+
 ## Development proxy
 
 `proxy.conf.json` is automatically used by `ng serve` through the `serve.options.proxyConfig` setting. Angular CLI 21's Vite-based development server supports the JSON `pathRewrite` form.
@@ -72,6 +82,6 @@ These checks validate the tested Auth Service routes through the development pro
 
 ## Decisions and limitations
 
-- A typed constant is sufficient for the currently fixed service prefixes. Environment files, injection tokens, and runtime configuration are deferred until there is a concrete deployment-specific requirement.
+- A typed constant is sufficient for the currently fixed service prefixes; runtime configuration is limited to the tenant slug.
 - URLs and feature-specific HTTP calls are not created until their backend contract is available.
 - Unit tests do not exercise the proxy targets or require backend services. The manual checks above cover only the listed routes.
