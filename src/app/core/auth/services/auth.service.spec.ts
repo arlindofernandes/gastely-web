@@ -1,12 +1,13 @@
 import { HttpErrorResponse, HttpHeaders, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { Subject } from 'rxjs';
+import { EMPTY, Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiConfiguration } from '../../config/api.config';
 import { RuntimeConfigService } from '../../config/runtime-config.service';
 import { AuthResponse } from '../models/auth.models';
+import { LogoutResult } from '../models/logout-result';
 import { AuthApiService } from './auth-api.service';
 import { AuthService, LoginError, RefreshError } from './auth.service';
 import { SessionStore } from './session.store';
@@ -142,6 +143,26 @@ describe('AuthService login', () => {
     expect(service.isLoggingIn()).toBe(false);
   });
 
+  it('allows a new login in an error callback without the old finalizer releasing it', () => {
+    let retryError: unknown;
+    service.login(credentials).subscribe({
+      error: () => {
+        expect(service.isLoggingIn()).toBe(false);
+        service.login(credentials).subscribe({ error: (error: unknown) => (retryError = error) });
+      },
+    });
+    http.expectOne(loginUrl).flush(null, { status: 401, statusText: 'Unauthorized' });
+    expect(retryError).toBeUndefined();
+    expect(service.isLoggingIn()).toBe(true);
+    const retry = http.expectOne(loginUrl);
+    let concurrentError: unknown;
+    service.login(credentials).subscribe({ error: (error: unknown) => (concurrentError = error) });
+    expect(concurrentError).toMatchObject({ code: 'login-in-progress' });
+    retry.flush(response);
+    expect(service.isLoggingIn()).toBe(false);
+    expect(service.hasSession()).toBe(true);
+  });
+
   it('propagates a network error and permits a later attempt', () => {
     let error: HttpErrorResponse | undefined;
     service.login(credentials).subscribe({ error: (value: HttpErrorResponse) => (error = value) });
@@ -220,6 +241,359 @@ describe('AuthService login', () => {
     expect(error).toMatchObject({ message: 'Configuration unavailable' });
     expect(service.isLoggingIn()).toBe(false);
     http.expectNone(loginUrl);
+  });
+});
+
+describe('AuthService coordinated logout', () => {
+  let service: AuthService;
+  let store: SessionStore;
+  let http: HttpTestingController;
+  const time = 1_700_000_000_000;
+  const credentials = { email: 'test@example.com', password: 'test-password' };
+  const initial: AuthResponse = {
+    accessToken: 'old-access',
+    refreshToken: 'old-refresh',
+    tokenType: 'Bearer',
+    expiresIn: 0,
+  };
+  const rotated: AuthResponse = {
+    accessToken: 'new-access',
+    refreshToken: 'new-refresh',
+    tokenType: 'Bearer',
+    expiresIn: 60,
+  };
+  const logoutUrl = `${apiConfiguration.authServiceBaseUrl}/auth/logout`;
+  const refreshUrl = `${apiConfiguration.authServiceBaseUrl}/auth/refresh`;
+  const loginUrl = `${apiConfiguration.authServiceBaseUrl}/auth/login`;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: RuntimeConfigService, useValue: { value: { tenantSlug: 'test' } } },
+      ],
+    });
+    service = TestBed.inject(AuthService);
+    store = TestBed.inject(SessionStore);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    try {
+      http.verify();
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('is lazy, closes locally immediately and revokes even an expired access token', () => {
+    store.establish(initial, time);
+    const revision = store.getRevision();
+    const operation = service.logout();
+    expect(store.isCurrentRevision(revision)).toBe(true);
+    expect(service.hasSession()).toBe(true);
+    expect(service.isLoggingOut()).toBe(false);
+    http.expectNone(logoutUrl);
+    let result: LogoutResult | undefined;
+    operation.subscribe((value) => (result = value));
+    expect(service.hasSession()).toBe(false);
+    expect(store.isCurrentRevision(revision)).toBe(false);
+    expect(service.isLoggingOut()).toBe(true);
+    const request = http.expectOne(logoutUrl);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.headers.get('Authorization')).toBe('Bearer old-access');
+    expect(request.request.body).toEqual({ refreshToken: 'old-refresh' });
+    http.expectNone(refreshUrl);
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    expect(result).toEqual({ serverRevocation: 'confirmed' });
+    expect(service.isLoggingOut()).toBe(false);
+  });
+
+  it('returns not-attempted without a session and replays without repeating cleanup', () => {
+    const operation = service.logout();
+    const results: LogoutResult[] = [];
+    operation.subscribe((value) => results.push(value));
+    const revision = store.getRevision();
+    operation.subscribe((value) => results.push(value));
+    expect(results).toEqual([
+      { serverRevocation: 'not-attempted' },
+      { serverRevocation: 'not-attempted' },
+    ]);
+    expect(store.getRevision()).toBe(revision);
+    http.expectNone(logoutUrl);
+  });
+
+  it('shares logout, continues after all subscribers cancel and replays its terminal result', () => {
+    store.establish(initial, time);
+    const operation = service.logout();
+    const first = operation.subscribe();
+    const second = service.logout().subscribe();
+    const request = http.expectOne(logoutUrl);
+    first.unsubscribe();
+    expect(request.cancelled).toBe(false);
+    second.unsubscribe();
+    expect(request.cancelled).toBe(false);
+    expect(service.isLoggingOut()).toBe(true);
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    let replay: LogoutResult | undefined;
+    operation.subscribe((value) => (replay = value));
+    expect(replay).toEqual({ serverRevocation: 'confirmed' });
+    expect(service.isLoggingOut()).toBe(false);
+    http.expectNone(logoutUrl);
+    let next: LogoutResult | undefined;
+    service.logout().subscribe((value) => (next = value));
+    expect(next).toEqual({ serverRevocation: 'not-attempted' });
+  });
+
+  it.each([400, 401, 403, 429, 500, 503])(
+    'returns unconfirmed with original HTTP %i cause',
+    (status) => {
+      store.establish(initial, time);
+      let result: LogoutResult | undefined;
+      service.logout().subscribe((value) => (result = value));
+      const request = http.expectOne(logoutUrl);
+      request.flush(
+        { code: 'synthetic-error' },
+        { status, statusText: 'Error', headers: new HttpHeaders({ 'X-Request-Id': 'test-id' }) },
+      );
+      expect(result?.serverRevocation).toBe('unconfirmed');
+      if (result?.serverRevocation !== 'unconfirmed') throw new Error('Expected unconfirmed');
+      expect(result.cause).toBeInstanceOf(HttpErrorResponse);
+      expect((result.cause as HttpErrorResponse).status).toBe(status);
+      expect((result.cause as HttpErrorResponse).error).toEqual({ code: 'synthetic-error' });
+      expect((result.cause as HttpErrorResponse).headers.get('X-Request-Id')).toBe('test-id');
+      expect(service.hasSession()).toBe(false);
+      expect(service.isLoggingOut()).toBe(false);
+      http.expectNone(logoutUrl);
+    },
+  );
+
+  it('returns unconfirmed on network failure without restoring the session', () => {
+    store.establish(initial, time);
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => (result = value));
+    http.expectOne(logoutUrl).error(new ProgressEvent('error'));
+    expect(result?.serverRevocation).toBe('unconfirmed');
+    if (result?.serverRevocation !== 'unconfirmed') throw new Error('Expected unconfirmed');
+    expect(result.cause).toBeInstanceOf(HttpErrorResponse);
+    expect(service.hasSession()).toBe(false);
+  });
+
+  it('times out remote revocation without retries', async () => {
+    vi.useFakeTimers();
+    store.establish(initial, time);
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => (result = value));
+    const request = http.expectOne(logoutUrl);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(request.cancelled).toBe(true);
+    expect(result).toMatchObject({
+      serverRevocation: 'unconfirmed',
+      cause: { name: 'TimeoutError' },
+    });
+    expect(service.isLoggingOut()).toBe(false);
+    http.expectNone(logoutUrl);
+  });
+
+  it.each([60, 0])(
+    'waits for refresh and revokes only the rotated pair with expiresIn %i',
+    (expiresIn) => {
+      store.establish(initial, time);
+      let refreshError: unknown;
+      let refreshSuccess = false;
+      service.refresh().subscribe({
+        next: () => (refreshSuccess = true),
+        error: (error: unknown) => (refreshError = error),
+      });
+      const refresh = http.expectOne(refreshUrl);
+      let result: LogoutResult | undefined;
+      service.logout().subscribe((value) => (result = value));
+      expect(service.hasSession()).toBe(false);
+      expect(service.isRefreshing()).toBe(false);
+      expect(service.isLoggingOut()).toBe(true);
+      expect(refresh.cancelled).toBe(false);
+      http.expectNone(logoutUrl);
+      refresh.flush({ ...rotated, expiresIn });
+      expect(refreshSuccess).toBe(false);
+      expect(refreshError).toMatchObject({ code: 'stale-refresh' });
+      expect(service.hasSession()).toBe(false);
+      const logout = http.expectOne(logoutUrl);
+      expect(logout.request.headers.get('Authorization')).toBe('Bearer new-access');
+      expect(logout.request.body).toEqual({ refreshToken: 'new-refresh' });
+      logout.flush(null, { status: 204, statusText: 'No Content' });
+      expect(result).toEqual({ serverRevocation: 'confirmed' });
+    },
+  );
+
+  it('replays only public terminal results after coordinating a rotated token pair', () => {
+    store.establish(initial, time);
+    const refreshOperation = service.refresh();
+    const logoutOperation = service.logout();
+    let refreshFailure: unknown;
+    refreshOperation.subscribe({ error: (error: unknown) => (refreshFailure = error) });
+    const refresh = http.expectOne(refreshUrl);
+    let logoutResult: LogoutResult | undefined;
+    logoutOperation.subscribe((value) => (logoutResult = value));
+    refresh.flush(rotated);
+    http.expectOne(logoutUrl).flush(null, { status: 204, statusText: 'No Content' });
+    let replayRefresh: unknown;
+    let replayLogout: LogoutResult | undefined;
+    refreshOperation.subscribe({ error: (error: unknown) => (replayRefresh = error) });
+    logoutOperation.subscribe((value) => (replayLogout = value));
+    expect(replayRefresh).toBe(refreshFailure);
+    expect(replayRefresh).toMatchObject({ code: 'stale-refresh' });
+    expect(replayLogout).toEqual({ serverRevocation: 'confirmed' });
+    expect(replayLogout).toEqual(logoutResult);
+    expect(JSON.stringify(replayLogout)).not.toContain('access');
+    expect(JSON.stringify(replayLogout)).not.toContain('refresh');
+    http.expectNone(refreshUrl);
+    http.expectNone(logoutUrl);
+  });
+
+  it.each(['invalid', 'http', 'network'] as const)(
+    'returns original refresh failure when logout is waiting: %s',
+    (kind) => {
+      store.establish(initial, time);
+      let refreshError: unknown;
+      service.refresh().subscribe({ error: (error: unknown) => (refreshError = error) });
+      const request = http.expectOne(refreshUrl);
+      let result: LogoutResult | undefined;
+      service.logout().subscribe((value) => (result = value));
+      if (kind === 'invalid') request.flush({ accessToken: '' });
+      else if (kind === 'network') request.error(new ProgressEvent('error'));
+      else request.flush(null, { status: 500, statusText: 'Error' });
+      expect(result?.serverRevocation).toBe('unconfirmed');
+      if (result?.serverRevocation !== 'unconfirmed') throw new Error('Expected unconfirmed');
+      expect(result.cause).toBe(refreshError);
+      expect(service.hasSession()).toBe(false);
+      expect(service.isLoggingOut()).toBe(false);
+      http.expectNone(logoutUrl);
+    },
+  );
+
+  it('keeps coordinating after all logout subscribers cancel while refresh is pending', () => {
+    store.establish(initial, time);
+    service.refresh().subscribe({ error: () => undefined });
+    const refresh = http.expectOne(refreshUrl);
+    const logout = service.logout().subscribe();
+    logout.unsubscribe();
+    expect(service.isLoggingOut()).toBe(true);
+    refresh.flush(rotated);
+    const revocation = http.expectOne(logoutUrl);
+    expect(revocation.request.body).toEqual({ refreshToken: 'new-refresh' });
+    revocation.flush(null, { status: 204, statusText: 'No Content' });
+    expect(service.isLoggingOut()).toBe(false);
+  });
+
+  it('returns the original timeout when the refresh pending during logout times out', async () => {
+    vi.useFakeTimers();
+    store.establish(initial, time);
+    let refreshError: unknown;
+    service.refresh().subscribe({ error: (error: unknown) => (refreshError = error) });
+    const refresh = http.expectOne(refreshUrl);
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => (result = value));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(refresh.cancelled).toBe(true);
+    expect(result).toMatchObject({
+      serverRevocation: 'unconfirmed',
+      cause: { name: 'TimeoutError' },
+    });
+    if (result?.serverRevocation !== 'unconfirmed') throw new Error('Expected unconfirmed');
+    expect(result.cause).toBe(refreshError);
+    expect(service.isLoggingOut()).toBe(false);
+    http.expectNone(logoutUrl);
+  });
+
+  it('invalidates a pending login and reports that remote revocation is unconfirmed', () => {
+    let loginError: unknown;
+    service.login(credentials).subscribe({ error: (error: unknown) => (loginError = error) });
+    const login = http.expectOne(loginUrl);
+    const revision = store.getRevision();
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => (result = value));
+    expect(store.isCurrentRevision(revision)).toBe(false);
+    expect(result).toMatchObject({
+      serverRevocation: 'unconfirmed',
+      cause: { name: 'LogoutError', code: 'login-in-progress' },
+    });
+    expect(service.isLoggingIn()).toBe(true);
+    login.flush(initial);
+    expect(loginError).toMatchObject({ code: 'stale-login' });
+    expect(service.hasSession()).toBe(false);
+    expect(service.isLoggingIn()).toBe(false);
+    http.expectNone(logoutUrl);
+  });
+
+  it('reports a synchronous revocation exception with its original cause', () => {
+    store.establish(initial, time);
+    const cause = new Error('Synthetic transport failure');
+    const logout = vi.spyOn(TestBed.inject(AuthApiService), 'logout').mockImplementation(() => {
+      throw cause;
+    });
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => (result = value));
+    expect(result).toEqual({ serverRevocation: 'unconfirmed', cause });
+    expect(result?.serverRevocation === 'unconfirmed' && result.cause).toBe(cause);
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(service.hasSession()).toBe(false);
+    expect(service.isLoggingOut()).toBe(false);
+    http.expectNone(logoutUrl);
+  });
+
+  it('reports an empty revocation as unconfirmed and releases logout', () => {
+    store.establish(initial, time);
+    const logout = vi.spyOn(TestBed.inject(AuthApiService), 'logout').mockReturnValue(EMPTY);
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => (result = value));
+    expect(result).toMatchObject({
+      serverRevocation: 'unconfirmed',
+      cause: { message: 'Logout completed without a response' },
+    });
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(service.hasSession()).toBe(false);
+    expect(service.isLoggingOut()).toBe(false);
+    http.expectNone(logoutUrl);
+  });
+
+  it('blocks new login and refresh while revocation is in progress', () => {
+    store.establish(initial, time);
+    service.logout().subscribe();
+    const request = http.expectOne(logoutUrl);
+    let loginError: unknown;
+    let refreshError: unknown;
+    service.login(credentials).subscribe({ error: (error: unknown) => (loginError = error) });
+    service.refresh().subscribe({ error: (error: unknown) => (refreshError = error) });
+    expect(loginError).toMatchObject({ code: 'logout-in-progress' });
+    expect(refreshError).toMatchObject({ code: 'logout-in-progress' });
+    expect(service.isLoggingOut()).toBe(true);
+    http.expectNone(loginUrl);
+    http.expectNone(refreshUrl);
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    service.login(credentials).subscribe();
+    http.expectOne(loginUrl).flush(initial);
+    expect(service.hasSession()).toBe(true);
+  });
+
+  it('does not clear a new session on an old logout failure and allows reentrant operations', () => {
+    store.establish(initial, time);
+    let result: LogoutResult | undefined;
+    service.logout().subscribe((value) => {
+      result = value;
+      expect(service.isLoggingOut()).toBe(false);
+      service.logout().subscribe();
+    });
+    const old = http.expectOne(logoutUrl);
+    store.establish(rotated, time);
+    old.flush(null, { status: 401, statusText: 'Unauthorized' });
+    expect(result?.serverRevocation).toBe('unconfirmed');
+    const next = http.expectOne(logoutUrl);
+    expect(next.request.body).toEqual({ refreshToken: 'new-refresh' });
+    expect(service.isLoggingOut()).toBe(true);
+    next.flush(null, { status: 204, statusText: 'No Content' });
+    expect(service.isLoggingOut()).toBe(false);
   });
 });
 
