@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 
-The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure and an authentication API transport layer. The root component remains a routing shell; no business screens, authentication flow, card functionality, guards, or interceptors are implemented.
+The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure, authentication API transport and login orchestration. The root component remains a routing shell; no business screens, card functionality, guards, or interceptors are implemented.
 
 ```
 src/app/
@@ -58,6 +58,14 @@ Expiration is estimated as the request start time in Unix milliseconds plus `exp
 The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. Future authentication orchestration is responsible for capturing request start time, coordinating refresh, preventing stale asynchronous responses from restoring cleared or replaced sessions, and deciding how to handle invalid responses and expired tokens.
 
 The session and an opaque revision identity are held together in the same private signal. Each successful establishment and every clear, including repeated clears of an empty store, creates a new identity. Authentication infrastructure can capture the current revision and conditionally establish or clear the session; stale revisions are rejected without validating the response or changing state. Validation failure against the current revision preserves both the session and revision. Future authentication orchestration must use these operations to coordinate asynchronous work; HTTP concurrency control and single-flight refresh are not implemented by the store.
+
+## Authentication orchestration
+
+`AuthService` coordinates login using `AuthApiService`, `SessionStore`, and runtime configuration. Callers provide only `LoginCredentials` (email and password); the configured tenant slug is added to the HTTP `LoginRequest`. The service exposes local session presence and a read-only login-in-progress signal, not authentication tokens.
+
+Login is lazy: each subscription independently checks for an existing session or active login, captures the session revision and request start time, and initiates an HTTP request. A concurrent login or an existing session is rejected with a local `LoginError`. A response whose revision is no longer current is rejected as `stale-login`; it cannot restore or overwrite a changed session. Successful responses are validated and committed by the store, while HTTP and validation errors are propagated unchanged.
+
+Login has a 15-second timeout and no retry. Unsubscribing cancels the local subscription and releases the in-progress state. Timeout or cancellation does not guarantee that the backend stopped processing the request or issuing tokens. Multiple subscriptions to the same login observable are independent attempts; overlapping subscriptions are rejected, and a later subscription checks the then-current session and operation state. Coordinated refresh, logout, interceptors and guards are not implemented.
 
 ## Runtime configuration
 
