@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 
-The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure, authentication API transport and login orchestration. The root component remains a routing shell; no business screens, card functionality, guards, or interceptors are implemented.
+The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure, authentication API transport and login orchestration. The root component remains a routing shell; no business screens, card functionality or guards are implemented.
 
 ```
 src/app/
@@ -35,7 +35,40 @@ As the application grows, code is organized by responsibility:
 | Auth Service | `/api/auth-service` | `http://localhost:8080` |
 | Card Service | `/api/card-service` | `http://localhost:8081` |
 
-The prefixes are intentionally relative. Future domain services should import this configuration and append only backend paths confirmed by the relevant OpenAPI contract. There is no generic HTTP wrapper, authentication interceptor, token storage, or retry logic at this stage.
+The prefixes are intentionally relative. Future domain services should import this configuration and append only backend paths confirmed by the relevant OpenAPI contract. There is no generic HTTP wrapper or persistent token storage.
+
+## HTTP Authentication Policy
+
+`REQUIRES_AUTH` is an Angular `HttpContextToken<boolean>` with a default value of `false`. It is the explicit opt-in marker consumed by the registered access token interceptor.
+
+`isTrustedApiUrl()` accepts only root-relative URLs under the configured Card Service prefix, including the prefix itself, with exact path-segment boundaries. It excludes the entire Auth Service prefix, including login, refresh, logout and JWKS. Logout continues to send its Bearer header explicitly. Adding protected Auth Service endpoints to the policy requires a separate decision based on their actual contracts.
+
+The policy rejects absolute and protocol-relative URLs, fragments, whitespace, controls, backslashes, non-ASCII characters, repeated separators, dot segments and percent-encoded paths. Query strings may contain valid percent encoding, but malformed escapes and characters outside the permitted URL query syntax are rejected. These conservative restrictions deliberately reject some otherwise valid URLs, such as encoded path parameters or fragments. They avoid ambiguity from browser and proxy normalization; they do not parse or modify a request URL.
+
+For example, a future Card API service could mark a request to a **contract-verified** path as follows (the example does not define an endpoint):
+
+```ts
+const context = new HttpContext().set(REQUIRES_AUTH, true);
+return this.http.get<CardResponse>(verifiedCardServiceUrl, { context });
+```
+
+`accessTokenInterceptor` is registered once through `provideHttpClient(withInterceptors(...))`. Unmarked requests pass unchanged without reading the session or checking the destination. For marked requests it validates `urlWithParams`, rejects untrusted URLs and existing Authorization headers, then reads the current access token and checks `isAccessTokenUsable(Date.now())` before cloning the request with a Bearer header. Local errors identify untrusted destinations, header conflicts, missing sessions and unusable tokens without inventing HTTP statuses or clearing the session. The local expiry is an estimate and does not replace backend validation. The refresh interceptor handles eligible 401 responses as described below. Unmarked login and refresh remain unchanged, and logout keeps its explicit Bearer header. Runtime configuration uses `HttpBackend` and bypasses interceptors.
+
+The frontend transport policy is not backend authorization and cannot prevent manually supplied Authorization headers on unmarked requests. Production routing must preserve the intended service boundary; redirect behavior and deployed proxy normalization need separate assessment. The effective order is **Token Refresh Interceptor → Access Token Interceptor → HTTP Backend**.
+
+### Preventive refresh
+
+For a marked request, the refresh interceptor validates the complete destination and rejects an existing Authorization header before considering refresh. It captures the local session identity on execution. A usable token is forwarded immediately only when no refresh for the current session is active. Otherwise it joins `AuthService.refresh()`, reusing its existing single-flight operation and timeout. After refresh, it checks that the captured identity is still current and that the new access token is usable before forwarding the original request to the access token interceptor. The latter remains responsible for adding Bearer. This applies to any protected HTTP method before its first send.
+
+Refresh failures propagate unchanged. A changed identity or unusable refreshed token is rejected locally; a response with `expiresIn` zero does not trigger another refresh. Before either the first send or a reactive replay, the interceptor joins at most one additional refresh that became active reentrantly. If another refresh is active after that bounded wait, it fails locally with `refresh-in-progress`; it does not start a refresh, poll or wait indefinitely. Each joined refresh retains the existing 15-second timeout. If a consumer cancels while waiting, its protected request is not sent, while the shared refresh continues under the existing `AuthService` policy. No periodic refresh or general retry is implemented. Angular HTTP tests use mocks and do not validate authentication against a live backend.
+
+### Reactive recovery and controlled replay
+
+For an explicitly marked, trusted GET or HEAD without an existing Authorization header, an HTTP 401 from the first protected send may trigger one recovery and at most one replay. The session identity belongs to the individual execution; the revision is captured immediately before the first send, after any preventive refresh. GET and HEAD are eligible based on their expected HTTP semantics: the backend must respect those semantics, and replay is not universally safe. Writing methods are never replayed.
+
+If the original identity is already stale when the 401 arrives, the original HTTP error is propagated. Otherwise, an active refresh is joined. If a delayed 401 arrives after a successful renewal and the current revision differs with a usable token, the current token is used without another refresh. With the same revision or an unusable updated token, one reactive refresh is attempted. Identity and token usability are checked again before the original request passes through the access token interceptor for replay.
+
+Only the first protected send is observed for reactive recovery. Errors from preventive refresh, reactive refresh and replay are not recursively recovered. A second 401 is propagated unchanged and does not itself clear the session; the interceptor never clears it directly. Refresh errors retain the AuthService cleanup policy and original error. Cancelling a waiting consumer prevents its replay but does not stop a shared refresh already started. There is no periodic refresh, general retry or write replay. Token revocation and validity remain authoritative at the backend; redirect behavior and proxy routing remain deployment concerns. Tests use HTTP mocks and do not validate real backend integration.
 
 ## Authentication API transport
 
@@ -51,13 +84,17 @@ Angular HTTP testing utilities verify requests, responses and error propagation 
 
 `SessionStore` keeps a single immutable session in a private Angular signal, entirely in memory. It atomically replaces the access and refresh token pair and the estimated access token expiration, exposes local session presence and the access token through computed signals, and makes the refresh token available only through an infrastructure-oriented method. Clearing the store discards the entire local session. Reloading the page loses the session; in-memory storage does not protect tokens from malicious scripts running in the application origin.
 
-Before a session is established or replaced, a pure function validates the unknown response, checks safe integer arithmetic and builds a frozen internal model. Invalid input leaves the previous state unchanged. In the future, authentication orchestration must decide whether to discard that state after an invalid refresh response, since the backend may already have rotated the refresh token.
+Before a session is established or replaced, a pure function validates the unknown response, checks safe integer arithmetic and builds a frozen internal model. Invalid input leaves the store state unchanged during validation. The implemented authentication orchestration conditionally clears the originating session after an invalid refresh response, since the backend may already have rotated the refresh token.
 
-Expiration is estimated as the request start time in Unix milliseconds plus `expiresIn` seconds, reducing overestimation from network latency. Zero is accepted and makes the access token immediately unusable by the explicit time query. This is an estimate, not the JWT `exp` claim or a guarantee of server-side validity; clock changes and network timing can affect it. Session presence does not imply that the access token is usable or that the refresh token is valid. No timers or automatic refresh are implemented.
+Expiration is estimated as the request start time in Unix milliseconds plus `expiresIn` seconds, reducing overestimation from network latency. Zero is accepted and makes the access token immediately unusable by the explicit time query. This is an estimate, not the JWT `exp` claim or a guarantee of server-side validity; clock changes and network timing can affect it. Session presence does not imply that the access token is usable or that the refresh token is valid. No periodic refresh timers are implemented.
 
-The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. Future authentication orchestration is responsible for capturing request start time, coordinating refresh, preventing stale asynchronous responses from restoring cleared or replaced sessions, and deciding how to handle invalid responses and expired tokens.
+The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. The implemented authentication orchestration captures request start time, coordinates single-flight refresh and prevents stale authentication responses from restoring cleared or replaced sessions. Guards, UI and feature-level handling of expired sessions and stale business responses remain future decisions.
 
-The session and an opaque revision identity are held together in the same private signal. Each successful establishment and every clear, including repeated clears of an empty store, creates a new identity. Authentication infrastructure can capture the current revision and conditionally establish or clear the session; stale revisions are rejected without validating the response or changing state. Validation failure against the current revision preserves both the session and revision. Future authentication orchestration must use these operations to coordinate asynchronous work; HTTP concurrency control and single-flight refresh are not implemented by the store.
+The private signal atomically holds the session, `SessionRevision` and `SessionIdentity`. The revision is an opaque symbol for a particular state version: establishment, successful renewal and every clear, including repeated clears, create a new revision. A separate opaque session identity represents one local authenticated lifecycle. It is absent initially and after clear or logout, created for each establishment, and preserved when the existing session is renewed. Even identical tokens established after logout receive a different identity.
+
+`establishIfCurrent()` creates a new lifecycle when its revision is current; `renewIfCurrent()` requires both a current revision and an existing session, and preserves that lifecycle. Both check the revision before and after response validation so reentrant changes or stale responses cannot replace a later state. Invalid responses do not alter state. Unconditional `establish()` also avoids overwriting a state changed during validation. Conditional clear only affects the current revision.
+
+The HTTP authentication interceptors use the local identity to coordinate requests across token renewal while distinguishing a later login; the identity alone does not guarantee safe replay. The identity exists only in memory, is never sent to the backend, does not represent server-authenticated identity and is not an authorization mechanism. The store itself does not coordinate HTTP concurrency.
 
 ## Authentication orchestration
 
@@ -75,15 +112,15 @@ Refresh is explicit and lazy: calling `refresh()` alone does not read session da
 
 With an active refresh for the session being closed, logout waits for that operation without cancelling it. A valid rotated pair is handed directly and temporarily to remote revocation, never restored in the store or placed in terminal replay buffers. Public refresh consumers receive `stale-refresh`, not session-renewal success. A failed, timed-out or invalid refresh leaves remote revocation unconfirmed and the previous refresh token is not reused. Without an active refresh, the captured pair is used for remote revocation even if the locally estimated access token expiry has passed. No additional refresh or retry is attempted.
 
-`LogoutResult.serverRevocation` is `confirmed` only when the logout endpoint succeeds, `not-attempted` when no session or pending login exists, or `unconfirmed` with the original failure cause. A pending login with no available token pair produces `unconfirmed` with an identifiable local cause: cancelling observation cannot guarantee the backend did not issue tokens. Login remains in progress until its own completion, cancellation or timeout, and a stale response cannot restore the cleared session. Each remote logout request has a 15-second timeout; logout waiting on refresh can also take the remaining refresh timeout. A confirmed endpoint response does not guarantee global invalidation in downstream services. Interceptors, guards and periodic or automatic refresh are not implemented.
+`LogoutResult.serverRevocation` is `confirmed` only when the logout endpoint succeeds, `not-attempted` when no session or pending login exists, or `unconfirmed` with the original failure cause. A pending login with no available token pair produces `unconfirmed` with an identifiable local cause: cancelling observation cannot guarantee the backend did not issue tokens. Login remains in progress until its own completion, cancellation or timeout, and a stale response cannot restore the cleared session. Each remote logout request has a 15-second timeout; logout waiting on refresh can also take the remaining refresh timeout. A confirmed endpoint response does not guarantee global invalidation in downstream services. Guards and periodic refresh are not implemented.
 
 ## Runtime configuration
 
 The public `config.json` contains only `tenantSlug`, initially `gastely`. It is loaded once during application initialization by `RuntimeConfigService`, using a relative URL resolved against the document base URL. The Angular initializer waits for loading and validation before bootstrap completes. A five-second timeout, HTTP/network failures, invalid JSON or an invalid shape reject initialization without a fallback; the bootstrap error handler displays a generic accessible message.
 
-The service uses `HttpBackend` directly so future authentication interceptors cannot block configuration loading. It requests cache revalidation using `Cache-Control: no-cache`; deployment infrastructure must enforce an appropriate response cache policy, including for proxies and service workers. Configuration changes apply after a new application initialization and do not require rebuilding the bundle.
+The service uses `HttpBackend` directly so authentication interceptors cannot block configuration loading. It requests cache revalidation using `Cache-Control: no-cache`; deployment infrastructure must enforce an appropriate response cache policy, including for proxies and service workers. Configuration changes apply after a new application initialization and do not require rebuilding the bundle.
 
-Validation requires a non-blank string, preserves its exact whitespace, ignores unknown properties, and exposes a frozen object. Configuration is public and must never contain secrets or tokens. The tenant slug selects the configured tenant for future login orchestration; it is not proof of authorization. Static API prefixes remain separately defined in `api.config.ts`.
+Validation requires a non-blank string, preserves its exact whitespace, ignores unknown properties, and exposes a frozen object. Configuration is public and must never contain secrets or tokens. The tenant slug selects the configured tenant for the implemented login orchestration; it is not proof of authorization. Static API prefixes remain separately defined in `api.config.ts`.
 
 The current public file is copied into the production artifact. A future Docker Compose deployment may mount or generate a valid `config.json` per environment while reusing the same frontend image; that deployment mechanism is not implemented here.
 

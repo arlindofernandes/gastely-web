@@ -681,7 +681,7 @@ describe('AuthService refresh', () => {
   });
 
   it('shares one operation for multiple calls and late subscribers and replays terminal success', () => {
-    const apply = vi.spyOn(store, 'establishIfCurrent');
+    const apply = vi.spyOn(store, 'renewIfCurrent');
     const first = service.refresh();
     const values: unknown[] = [];
     first.subscribe((value) => values.push(value));
@@ -897,5 +897,122 @@ describe('AuthService refresh', () => {
     expect(service.isLoggingIn()).toBe(true);
     http.expectOne(`${apiConfiguration.authServiceBaseUrl}/auth/login`).flush(response);
     expect(service.hasSession()).toBe(true);
+  });
+});
+
+describe('AuthService session identity', () => {
+  let service: AuthService;
+  let store: SessionStore;
+  let http: HttpTestingController;
+  const time = 1_700_000_000_000;
+  const credentials = { email: 'test@example.com', password: 'synthetic' };
+  const tokens: AuthResponse = {
+    accessToken: 'synthetic-access',
+    refreshToken: 'synthetic-refresh',
+    tokenType: 'Bearer',
+    expiresIn: 60,
+  };
+  const loginUrl = `${apiConfiguration.authServiceBaseUrl}/auth/login`;
+  const refreshUrl = `${apiConfiguration.authServiceBaseUrl}/auth/refresh`;
+  const logoutUrl = `${apiConfiguration.authServiceBaseUrl}/auth/logout`;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: RuntimeConfigService, useValue: { value: { tenantSlug: 'test' } } },
+      ],
+    });
+    service = TestBed.inject(AuthService);
+    store = TestBed.inject(SessionStore);
+    http = TestBed.inject(HttpTestingController);
+    vi.spyOn(Date, 'now').mockReturnValue(time);
+  });
+
+  afterEach(() => {
+    try {
+      http.verify();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('creates a new lifecycle for login after logout even with identical tokens', () => {
+    expect(store.getIdentity()).toBeNull();
+    service.login(credentials).subscribe();
+    http.expectOne(loginUrl).flush(tokens);
+    const first = store.getIdentity();
+    expect(first).not.toBeNull();
+    service.logout().subscribe();
+    expect(store.getIdentity()).toBeNull();
+    http.expectOne(logoutUrl).flush(null, { status: 204, statusText: 'No Content' });
+    service.login(credentials).subscribe();
+    http.expectOne(loginUrl).flush(tokens);
+    expect(store.getIdentity()).not.toBeNull();
+    expect(store.getIdentity()).not.toBe(first);
+    if (first === null) throw new Error('Expected identity');
+    expect(store.isCurrentIdentity(first)).toBe(false);
+  });
+
+  it('preserves identity and changes revision when concurrent refresh calls share an operation', () => {
+    store.establish(tokens, time);
+    const identity = store.getIdentity();
+    const revision = store.getRevision();
+    let completions = 0;
+    service.refresh().subscribe(() => completions++);
+    service.refresh().subscribe(() => completions++);
+    http.expectOne(refreshUrl).flush({ ...tokens, accessToken: 'rotated' });
+    expect(completions).toBe(2);
+    expect(store.getIdentity()).toBe(identity);
+    expect(store.getRevision()).not.toBe(revision);
+    expect(store.accessToken()).toBe('rotated');
+    http.expectNone(refreshUrl);
+  });
+
+  it('removes the identity after refresh failure', () => {
+    store.establish(tokens, time);
+    const identity = store.getIdentity();
+    service.refresh().subscribe({ error: () => undefined });
+    http.expectOne(refreshUrl).flush(null, { status: 401, statusText: 'Unauthorized' });
+    expect(store.getIdentity()).toBeNull();
+    if (identity === null) throw new Error('Expected identity');
+    expect(store.isCurrentIdentity(identity)).toBe(false);
+  });
+
+  it('does not restore identity after logout during refresh', () => {
+    store.establish(tokens, time);
+    service.refresh().subscribe({ error: () => undefined });
+    const refresh = http.expectOne(refreshUrl);
+    service.logout().subscribe();
+    expect(store.getIdentity()).toBeNull();
+    refresh.flush({ ...tokens, refreshToken: 'rotated-refresh' });
+    expect(store.getIdentity()).toBeNull();
+    http.expectOne(logoutUrl).flush(null, { status: 204, statusText: 'No Content' });
+    expect(store.getIdentity()).toBeNull();
+  });
+
+  it('does not create an identity from a login response after logout', () => {
+    service.login(credentials).subscribe({ error: () => undefined });
+    const login = http.expectOne(loginUrl);
+    service.logout().subscribe();
+    expect(store.getIdentity()).toBeNull();
+    login.flush(tokens);
+    expect(store.getIdentity()).toBeNull();
+    http.expectNone(logoutUrl);
+  });
+
+  it('does not let an old refresh response replace a later identity', () => {
+    store.establish(tokens, time);
+    service.refresh().subscribe({ error: () => undefined });
+    const old = http.expectOne(refreshUrl);
+    store.clear();
+    store.establish(tokens, time);
+    const identity = store.getIdentity();
+    const revision = store.getRevision();
+    old.flush({ ...tokens, accessToken: 'old-response' });
+    expect(store.getIdentity()).toBe(identity);
+    expect(store.getRevision()).toBe(revision);
+    expect(store.accessToken()).toBe(tokens.accessToken);
   });
 });

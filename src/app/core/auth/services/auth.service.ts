@@ -109,7 +109,7 @@ export class AuthService {
             handoff.complete();
             throw new RefreshError('stale-refresh');
           }
-          if (!this.session.establishIfCurrent(revision, response, requestStartedAt)) {
+          if (!this.session.renewIfCurrent(revision, response, requestStartedAt)) {
             throw new RefreshError('stale-refresh');
           }
         }),

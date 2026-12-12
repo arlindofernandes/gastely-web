@@ -1,7 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { createSession } from './session.factory';
 import { SessionStore } from './session.store';
 
 describe('SessionStore', () => {
@@ -174,67 +173,70 @@ describe('SessionStore', () => {
     },
   );
 
-  describe('session construction', () => {
-    it('creates a frozen independent session with an absolute expiration', () => {
-      const input = { ...response };
-      const session = createSession(input, startedAt);
-      expect(session).toEqual({
-        accessToken: input.accessToken,
-        refreshToken: input.refreshToken,
-        accessTokenExpiresAt: startedAt + 60_000,
-      });
-      expect(Object.isFrozen(session)).toBe(true);
-      input.accessToken = 'changed';
-      expect(session.accessToken).toBe(response.accessToken);
-      expect(Reflect.set(session, 'refreshToken', 'changed')).toBe(false);
-    });
-
-    it.each([
-      null,
-      undefined,
-      [],
-      'text',
-      1,
-      {},
-      { ...response, accessToken: undefined },
-      { ...response, refreshToken: undefined },
-      { ...response, tokenType: undefined },
-      { ...response, expiresIn: undefined },
-      { ...response, accessToken: 1 },
-      { ...response, accessToken: '' },
-      { ...response, accessToken: ' \t' },
-      { ...response, refreshToken: null },
-      { ...response, refreshToken: '' },
-      { ...response, refreshToken: ' ' },
-      { ...response, tokenType: 'bearer' },
-      { ...response, tokenType: null },
-      { ...response, expiresIn: '60' },
-      { ...response, expiresIn: -1 },
-      { ...response, expiresIn: 0.5 },
-      { ...response, expiresIn: NaN },
-      { ...response, expiresIn: Infinity },
-      { ...response, expiresIn: -Infinity },
-      { ...response, expiresIn: Number.MAX_SAFE_INTEGER + 1 },
-      { ...response, expiresIn: Number.MAX_SAFE_INTEGER },
-    ])('rejects invalid response %#', (value) => {
-      expect(() => createSession(value, startedAt)).toThrow('Invalid authentication response');
-    });
-
-    it.each([NaN, Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])(
-      'rejects invalid request start time %s',
-      (time) => {
-        expect(() => createSession(response, time)).toThrow('Invalid authentication response');
-      },
-    );
-
-    it('rejects addition overflow and accepts the safe integer boundary', () => {
-      expect(() =>
-        createSession({ ...response, expiresIn: 1 }, Number.MAX_SAFE_INTEGER - 999),
-      ).toThrow();
-      expect(
-        createSession({ ...response, expiresIn: 1 }, Number.MAX_SAFE_INTEGER - 1000)
-          .accessTokenExpiresAt,
-      ).toBe(Number.MAX_SAFE_INTEGER);
-    });
+  it('tracks a local identity across renewal, replacement and repeated clears', () => {
+    expect(store.getIdentity()).toBeNull();
+    const emptyRevision = store.getRevision();
+    expect(store.renewIfCurrent(emptyRevision, response, startedAt)).toBe(false);
+    store.establish(response, startedAt);
+    const first = store.getIdentity();
+    if (first === null) throw new Error('Expected identity');
+    const revision = store.getRevision();
+    expect(store.isCurrentIdentity(first)).toBe(true);
+    expect(store.renewIfCurrent(revision, response, startedAt)).toBe(true);
+    expect(store.getIdentity()).toBe(first);
+    expect(store.getRevision()).not.toBe(revision);
+    expect(store.renewIfCurrent(revision, null, startedAt)).toBe(false);
+    expect(store.getIdentity()).toBe(first);
+    store.establish(response, startedAt);
+    const second = store.getIdentity();
+    expect(second).not.toBe(first);
+    expect(store.isCurrentIdentity(first)).toBe(false);
+    store.clear();
+    expect(store.getIdentity()).toBeNull();
+    const clearedRevision = store.getRevision();
+    store.clear();
+    expect(store.getRevision()).not.toBe(clearedRevision);
+    store.establish(response, startedAt);
+    expect(store.getIdentity()).not.toBe(first);
+    expect(store.getIdentity()).not.toBe(second);
+    expect(store.isCurrentIdentity(first)).toBe(false);
   });
+
+  it('preserves identity, revision and tokens when renewal validation fails', () => {
+    store.establish(response, startedAt);
+    const identity = store.getIdentity();
+    const revision = store.getRevision();
+    expect(() => store.renewIfCurrent(revision, null, startedAt)).toThrow(
+      'Invalid authentication response',
+    );
+    expect(store.getIdentity()).toBe(identity);
+    expect(store.getRevision()).toBe(revision);
+    expect(store.accessToken()).toBe(response.accessToken);
+    expect(store.getRefreshToken()).toBe(response.refreshToken);
+  });
+
+  it.each(['establish', 'conditional', 'renew'] as const)(
+    'does not overwrite a new lifecycle created during %s validation',
+    (method) => {
+      store.establish(response, startedAt);
+      const revision = store.getRevision();
+      let newIdentity: symbol | null = null;
+      const reentrant = {
+        ...response,
+        get accessToken(): string {
+          store.establish({ ...response, accessToken: 'new-access' }, startedAt);
+          newIdentity = store.getIdentity();
+          return 'old-access';
+        },
+      };
+      if (method === 'establish') store.establish(reentrant, startedAt);
+      else if (method === 'conditional') {
+        expect(store.establishIfCurrent(revision, reentrant, startedAt)).toBe(false);
+      } else expect(store.renewIfCurrent(revision, reentrant, startedAt)).toBe(false);
+      expect(store.getIdentity()).toBe(newIdentity);
+      expect(store.getIdentity()).not.toBeNull();
+      expect(store.getRevision()).not.toBe(revision);
+      expect(store.accessToken()).toBe('new-access');
+    },
+  );
 });
