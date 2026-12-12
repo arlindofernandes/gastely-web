@@ -2,13 +2,14 @@
 
 ## Implemented foundation
 
-The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure, authentication API transport and login orchestration. The root component remains a routing shell; no business screens or card functionality are implemented. Authentication guards are implemented but not yet registered on application routes.
+The application provides configuration, HTTP infrastructure, authentication transport and orchestration in `core/`. A lazy-loaded login page lives in `features/auth/`, and a minimal authenticated home lives in `features/home/`. Card functionality and a full application layout are not implemented. Authentication guards are registered on the corresponding routes.
 
 ```
 src/app/
-├── core/
-│   └── config/
-│       └── api.config.ts
+├── core/                  # configuration and authentication infrastructure
+├── features/
+│   ├── auth/              # login page
+│   └── home/              # authenticated landing page
 ├── app.config.ts
 └── app.routes.ts
 ```
@@ -102,7 +103,15 @@ The HTTP authentication interceptors use the local identity to coordinate reques
 
 Local session presence does not establish access token usability or server-side validity. An expired access token does not prevent navigation; preventive refresh for eligible HTTP requests is delegated to the interceptors. Guards do not continuously monitor the session or redirect an already open page when it ends. Angular does not rerun `CanActivate` by default for a navigation that only changes query parameters on the same route. They control navigation and are not a security boundary: the backend remains responsible for authorization.
 
-The guards are not registered on application routes yet: `/login`, `/app`, their components and layout remain planned. A future login UI must validate `returnUrl` safely before using it to prevent unsafe redirects. Router tests use test-only routes and do not verify deployed navigation or backend integration.
+The real routes redirect `/` to `/app`, protect `/app` with `authGuard`, and restrict `/login` with `guestGuard`. Unknown paths redirect to `/app`. The protected home is minimal; a full layout and logout UI remain future work. Router integration tests exercise the real route configuration with mocked authentication.
+
+## Login page
+
+The lazy-loaded `/login` page validates email and password locally and passes the unchanged credentials to `AuthService`. The service supplies the configured tenant and owns session management; the UI never handles tokens. The form prevents duplicate submissions, disables credential editing during the operation and shows accessible pending and contextual error states without exposing backend details. Subscriptions are cancelled when the page is destroyed.
+
+After successful authentication, the page validates the untrusted `returnUrl` before navigating with history replacement. The navigation policy accepts only root-relative `/app` paths with exact segment boundaries and simple unencoded path segments, preserving well-formed query parameters. It rejects fragments, matrix parameters, auxiliary outlets, traversal, encoded paths and external URLs. Unknown paths are redirected to `/app` by the router; Angular preserves their query parameters. This client-side policy is not backend authorization. Actual login integration tests use mocked authentication; they do not verify a live backend or production routing.
+
+The login component CSS exceeds the 4 kB warning budget (5.51 kB in the current production build). Its illustration, responsive layouts and authentication state styles are page-specific; they remain local instead of moving to global styles or increasing the budget. Further visual simplification can be assessed with browser review.
 
 ## Authentication orchestration
 

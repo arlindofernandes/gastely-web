@@ -1,0 +1,91 @@
+<main class="login-page">
+  <section class="brand-panel" aria-label="Apresentação Gastely">
+    <div class="brand-panel__inner">
+      <p class="brand-name"><span class="brand-name__mark" aria-hidden="true">G</span> gastely</p>
+      <div class="brand-panel__content">
+        <div class="card-art" aria-hidden="true">
+          <div class="card-art__back"></div>
+          <div class="card-art__front">
+            <span class="card-art__chip"></span>
+            <span class="card-art__number">•••• •••• 4821</span>
+            <span class="card-art__brand">gastely</span>
+          </div>
+          <span class="card-art__growth"
+            ><mat-icon fontSet="material-symbols-outlined">trending_up</mat-icon></span
+          >
+        </div>
+        <p class="brand-panel__headline">Suas finanças, sob seu controle.</p>
+        <p class="brand-panel__description">
+          Organize seus gastos, acompanhe seus cartões e tome melhores decisões financeiras.
+        </p>
+      </div>
+      <p class="brand-panel__footer">Mais clareza para sua vida financeira.</p>
+    </div>
+  </section>
+
+  <section class="login-area" aria-labelledby="login-heading">
+    <div class="login-content">
+      <h1 id="login-heading">Bem-vindo de volta</h1>
+      <p class="login-content__intro">Entre na sua conta para continuar.</p>
+
+      <form [formGroup]="form" (ngSubmit)="submit()" [attr.aria-busy]="busy()" novalidate>
+        <mat-form-field appearance="outline">
+          <mat-label>E-mail</mat-label>
+          <input matInput type="email" formControlName="email" autocomplete="username" required />
+          @if (form.controls.email.hasError('required')) {
+            <mat-error>Informe seu e-mail.</mat-error>
+          } @else if (form.controls.email.hasError('email')) {
+            <mat-error>Informe um e-mail válido.</mat-error>
+          }
+        </mat-form-field>
+
+        <mat-form-field appearance="outline">
+          <mat-label>Senha</mat-label>
+          <input
+            matInput
+            [type]="showPassword() ? 'text' : 'password'"
+            formControlName="password"
+            autocomplete="current-password"
+            required
+          />
+          <button
+            mat-icon-button
+            matSuffix
+            type="button"
+            [disabled]="busy()"
+            (click)="showPassword.set(!showPassword())"
+            [attr.aria-label]="showPassword() ? 'Ocultar senha' : 'Mostrar senha'"
+          >
+            <mat-icon fontSet="material-symbols-outlined" aria-hidden="true">{{
+              showPassword() ? 'visibility_off' : 'visibility'
+            }}</mat-icon>
+          </button>
+          @if (
+            form.controls.password.hasError('required') ||
+            form.controls.password.hasError('pattern')
+          ) {
+            <mat-error>Informe sua senha.</mat-error>
+          }
+        </mat-form-field>
+
+        @if (errorMessage()) {
+          <p class="login-content__error" role="alert">{{ errorMessage() }}</p>
+        }
+        <button
+          class="submit-button"
+          mat-flat-button
+          type="submit"
+          [disabled]="busy() || isLoggingIn()"
+        >
+          @if (busy()) {
+            <mat-spinner diameter="18" aria-hidden="true"></mat-spinner>
+            <span role="status">Entrando...</span>
+          } @else {
+            Entrar
+          }
+        </button>
+      </form>
+      <p class="login-content__footer">Gastely · Organização financeira pessoal</p>
+    </div>
+  </section>
+</main>
