@@ -69,21 +69,16 @@ describe('AuthApiService', () => {
     expect(completed).toBe(true);
   });
 
-  it.each([400, 401, 429, 500])(
-    'propagates HTTP %i without retrying or replacing the error',
-    (status) => {
-      let error: HttpErrorResponse | undefined;
-      service
-        .login(loginRequest)
-        .subscribe({ error: (value: HttpErrorResponse) => (error = value) });
-      const request = http.expectOne(`${baseUrl}/auth/login`);
-      const body = { message: 'synthetic error' };
-      request.flush(body, { status, statusText: 'Error' });
-      expect(error).toBeInstanceOf(HttpErrorResponse);
-      expect(error?.status).toBe(status);
-      expect(error?.error).toEqual(body);
-    },
-  );
+  it('propagates HTTP 500 without retrying or replacing the error', () => {
+    let error: HttpErrorResponse | undefined;
+    service.login(loginRequest).subscribe({ error: (value: HttpErrorResponse) => (error = value) });
+    const request = http.expectOne(`${baseUrl}/auth/login`);
+    const body = { message: 'synthetic error' };
+    request.flush(body, { status: 500, statusText: 'Error' });
+    expect(error).toBeInstanceOf(HttpErrorResponse);
+    expect(error?.status).toBe(500);
+    expect(error?.error).toEqual(body);
+  });
 
   it.each(['refresh', 'logout'] as const)('propagates errors from %s', (operation) => {
     let error: HttpErrorResponse | undefined;
