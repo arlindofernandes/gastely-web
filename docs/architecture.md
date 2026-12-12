@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 
-The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure, authentication API transport and login orchestration. The root component remains a routing shell; no business screens, card functionality or guards are implemented.
+The current application has a small `core/` layer and no domain features yet. It provides application-wide configuration, HTTP infrastructure, authentication API transport and login orchestration. The root component remains a routing shell; no business screens or card functionality are implemented. Authentication guards are implemented but not yet registered on application routes.
 
 ```
 src/app/
@@ -88,13 +88,21 @@ Before a session is established or replaced, a pure function validates the unkno
 
 Expiration is estimated as the request start time in Unix milliseconds plus `expiresIn` seconds, reducing overestimation from network latency. Zero is accepted and makes the access token immediately unusable by the explicit time query. This is an estimate, not the JWT `exp` claim or a guarantee of server-side validity; clock changes and network timing can affect it. Session presence does not imply that the access token is usable or that the refresh token is valid. No periodic refresh timers are implemented.
 
-The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. The implemented authentication orchestration captures request start time, coordinates single-flight refresh and prevents stale authentication responses from restoring cleared or replaced sessions. Guards, UI and feature-level handling of expired sessions and stale business responses remain future decisions.
+The session contains no tenant configuration or decoded claims. The configured tenant slug remains in runtime configuration. The implemented authentication orchestration captures request start time, coordinates single-flight refresh and prevents stale authentication responses from restoring cleared or replaced sessions. UI and feature-level handling of expired sessions and stale business responses remain future decisions.
 
 The private signal atomically holds the session, `SessionRevision` and `SessionIdentity`. The revision is an opaque symbol for a particular state version: establishment, successful renewal and every clear, including repeated clears, create a new revision. A separate opaque session identity represents one local authenticated lifecycle. It is absent initially and after clear or logout, created for each establishment, and preserved when the existing session is renewed. Even identical tokens established after logout receive a different identity.
 
 `establishIfCurrent()` creates a new lifecycle when its revision is current; `renewIfCurrent()` requires both a current revision and an existing session, and preserves that lifecycle. Both check the revision before and after response validation so reentrant changes or stale responses cannot replace a later state. Invalid responses do not alter state. Unconditional `establish()` also avoids overwriting a state changed during validation. Conditional clear only affects the current revision.
 
 The HTTP authentication interceptors use the local identity to coordinate requests across token renewal while distinguishing a later login; the identity alone does not guarantee safe replay. The identity exists only in memory, is never sent to the backend, does not represent server-authenticated identity and is not an authorization mechanism. The store itself does not coordinate HTTP concurrency.
+
+## Authentication guards
+
+`authGuard` and `guestGuard` read the public `AuthService.hasSession` signal at navigation time. `authGuard` permits a local session and otherwise redirects to `/login`, preserving the requested URL and query parameters in `returnUrl`. `guestGuard` permits access without a session and otherwise redirects to `/app`; it does not consume `returnUrl`. Both return router decisions without initiating authentication operations or HTTP requests.
+
+Local session presence does not establish access token usability or server-side validity. An expired access token does not prevent navigation; preventive refresh for eligible HTTP requests is delegated to the interceptors. Guards do not continuously monitor the session or redirect an already open page when it ends. Angular does not rerun `CanActivate` by default for a navigation that only changes query parameters on the same route. They control navigation and are not a security boundary: the backend remains responsible for authorization.
+
+The guards are not registered on application routes yet: `/login`, `/app`, their components and layout remain planned. A future login UI must validate `returnUrl` safely before using it to prevent unsafe redirects. Router tests use test-only routes and do not verify deployed navigation or backend integration.
 
 ## Authentication orchestration
 
@@ -112,7 +120,7 @@ Refresh is explicit and lazy: calling `refresh()` alone does not read session da
 
 With an active refresh for the session being closed, logout waits for that operation without cancelling it. A valid rotated pair is handed directly and temporarily to remote revocation, never restored in the store or placed in terminal replay buffers. Public refresh consumers receive `stale-refresh`, not session-renewal success. A failed, timed-out or invalid refresh leaves remote revocation unconfirmed and the previous refresh token is not reused. Without an active refresh, the captured pair is used for remote revocation even if the locally estimated access token expiry has passed. No additional refresh or retry is attempted.
 
-`LogoutResult.serverRevocation` is `confirmed` only when the logout endpoint succeeds, `not-attempted` when no session or pending login exists, or `unconfirmed` with the original failure cause. A pending login with no available token pair produces `unconfirmed` with an identifiable local cause: cancelling observation cannot guarantee the backend did not issue tokens. Login remains in progress until its own completion, cancellation or timeout, and a stale response cannot restore the cleared session. Each remote logout request has a 15-second timeout; logout waiting on refresh can also take the remaining refresh timeout. A confirmed endpoint response does not guarantee global invalidation in downstream services. Guards and periodic refresh are not implemented.
+`LogoutResult.serverRevocation` is `confirmed` only when the logout endpoint succeeds, `not-attempted` when no session or pending login exists, or `unconfirmed` with the original failure cause. A pending login with no available token pair produces `unconfirmed` with an identifiable local cause: cancelling observation cannot guarantee the backend did not issue tokens. Login remains in progress until its own completion, cancellation or timeout, and a stale response cannot restore the cleared session. Each remote logout request has a 15-second timeout; logout waiting on refresh can also take the remaining refresh timeout. A confirmed endpoint response does not guarantee global invalidation in downstream services. Periodic refresh is not implemented.
 
 ## Runtime configuration
 
